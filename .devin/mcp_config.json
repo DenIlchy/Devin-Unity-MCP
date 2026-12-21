@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "unity": {
+      "command": "node",
+      "args": ["Packages/com.devin.unity-mcp/Server~/dist/index.js"],
+      "env": { "UNITY_PROJECT_PATH": "." }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "com.devin.unity-mcp",
+  "version": "0.1.0",
+  "displayName": "Devin Unity MCP",
+  "description": "Localhost HTTP bridge inside the Unity Editor plus a bundled stdio MCP server exposing agent-optimized Unity tools.",
+  "unity": "6000.0",
+  "keywords": ["mcp", "devin", "ai", "editor"],
+  "dependencies": {
+    "com.unity.nuget.newtonsoft-json": "3.2.1"
+  }
+}
