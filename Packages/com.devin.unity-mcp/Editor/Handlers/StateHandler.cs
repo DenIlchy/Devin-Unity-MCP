@@ -23,6 +23,19 @@ namespace Devin.UnityMcp
                 if (t == "warning") warnings++; else errors++;
             }
 
+            var clients = new JArray();
+            var now = System.DateTime.UtcNow;
+            foreach (var c in ClientRegistry.ConnectedAt(now))
+            {
+                clients.Add(new JObject
+                {
+                    ["clientName"] = c.ClientName,
+                    ["clientVersion"] = c.ClientVersion,
+                    ["pid"] = c.Pid,
+                    ["lastSeenSecondsAgo"] = (int)(now - c.LastSeenUtc).TotalSeconds
+                });
+            }
+
             return new JObject
             {
                 ["unityVersion"] = Application.unityVersion,
@@ -46,7 +59,13 @@ namespace Devin.UnityMcp
                     ["errors"] = CompileMessageStore.Summary()["errors"],
                     ["warnings"] = CompileMessageStore.Summary()["warnings"]
                 },
-                ["logCursor"] = LogBuffer.LastId
+                ["logCursor"] = LogBuffer.LastId,
+                ["clients"] = clients,
+                ["requests"] = new JObject
+                {
+                    ["total"] = RequestLog.Total,
+                    ["errors"] = RequestLog.Errors
+                }
             };
         }
     }

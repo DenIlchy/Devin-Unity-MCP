@@ -15,8 +15,9 @@ Add to `Packages/manifest.json`:
 
 Then in the Editor run **Tools > Devin MCP > Write .devin/mcp_config.local.json**
 (writes the absolute path to `Server~/dist/index.js`, needed because
-PackageCache paths include a hash). Check status any time via
-**Tools > Devin MCP > Show Status**.
+PackageCache paths include a hash). Open **Tools > Devin MCP > Connection Window** for a live status view:
+setup checklist, bridge controls (start/stop/restart, auto-start toggle),
+connected AI clients (fed by a `POST /heartbeat` endpoint), and a self-test.
 
 ## How it works
 
@@ -31,7 +32,7 @@ PackageCache paths include a hash). Check status any time via
 
 ## Tools
 
-`unity_state`, `unity_refresh`, `unity_console`, `unity_execute`,
+`unity_state` (includes connected `clients` and request `total`/`errors`), `unity_refresh`, `unity_console`, `unity_execute`,
 `unity_hierarchy`, `unity_inspect`, `unity_set`, `unity_screenshot`,
 `unity_play`, `unity_run_tests`. Everything else: `unity_execute` is the escape
 hatch (Roslyn-compiled snippet, main thread, full assembly access).

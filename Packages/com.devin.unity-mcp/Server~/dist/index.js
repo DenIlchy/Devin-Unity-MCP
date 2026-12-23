@@ -3764,7 +3764,7 @@ var require_schemes = __commonJS({
       urnComponent.nss = (uuidComponent.uuid || "").toLowerCase();
       return urnComponent;
     }
-    var http2 = (
+    var http3 = (
       /** @type {SchemeHandler} */
       {
         scheme: "http",
@@ -3777,7 +3777,7 @@ var require_schemes = __commonJS({
       /** @type {SchemeHandler} */
       {
         scheme: "https",
-        domainHost: http2.domainHost,
+        domainHost: http3.domainHost,
         parse: httpParse,
         serialize: httpSerialize
       }
@@ -3821,7 +3821,7 @@ var require_schemes = __commonJS({
     var SCHEMES = (
       /** @type {Record<SchemeName, SchemeHandler>} */
       {
-        http: http2,
+        http: http3,
         https,
         ws,
         wss,
@@ -21983,8 +21983,86 @@ function registerAll(server2) {
   registerTests(server2);
 }
 
+// src/heartbeat.ts
+import http2 from "node:http";
+import { randomUUID } from "node:crypto";
+var SERVER_VERSION = "0.1.0";
+var INTERVAL_MS = 5e3;
+function postHeartbeat(info, payload, timeoutMs = 2e3) {
+  return new Promise((resolve) => {
+    const body = JSON.stringify(payload);
+    const req = http2.request(
+      {
+        hostname: "127.0.0.1",
+        port: info.port,
+        path: "/heartbeat",
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-devin-token": info.token,
+          "content-length": Buffer.byteLength(body)
+        },
+        timeout: timeoutMs
+      },
+      (res) => {
+        res.resume();
+        resolve();
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      resolve();
+    });
+    req.on("error", () => resolve());
+    req.end(body);
+  });
+}
+async function sendHeartbeat(payload, timeoutMs = 2e3) {
+  try {
+    const info = readBridgeInfo(findProjectRoot());
+    await postHeartbeat(info, payload, timeoutMs);
+  } catch {
+  }
+}
+function startHeartbeat(getClientVersion) {
+  const clientId = randomUUID();
+  const build = (bye = false) => {
+    const cv = getClientVersion() ?? {};
+    return {
+      clientId,
+      pid: process.pid,
+      clientName: cv.name,
+      clientVersion: cv.version,
+      serverVersion: SERVER_VERSION,
+      ...bye ? { bye: true } : {}
+    };
+  };
+  void sendHeartbeat(build());
+  const timer = setInterval(() => void sendHeartbeat(build()), INTERVAL_MS);
+  timer.unref();
+  return {
+    clientId,
+    stop: () => clearInterval(timer),
+    bye: () => sendHeartbeat(build(true), 500)
+  };
+}
+
 // src/index.ts
 var server = new McpServer({ name: "devin-unity", version: "0.1.0" });
 registerAll(server);
+var hb = null;
+server.server.oninitialized = () => {
+  hb = startHeartbeat(() => server.server.getClientVersion());
+};
+async function shutdown(code) {
+  try {
+    if (hb) await hb.bye();
+  } finally {
+    process.exit(code);
+  }
+}
+process.stdin.on("end", () => void shutdown(0));
+process.on("SIGINT", () => void shutdown(130));
+process.on("SIGTERM", () => void shutdown(143));
 await server.connect(new StdioServerTransport());
 console.error("[devin-unity-mcp] stdio server connected");

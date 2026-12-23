@@ -1,0 +1,81 @@
+.window-root {
+    padding: 8px;
+}
+
+.section {
+    margin-bottom: 6px;
+}
+
+.row {
+    flex-direction: row;
+    align-items: center;
+    margin-bottom: 2px;
+    min-height: 20px;
+}
+
+.row-label {
+    flex-grow: 1;
+    unity-text-align: middle-left;
+}
+
+.status-icon {
+    width: 18px;
+    unity-text-align: middle-center;
+    -unity-font-style: bold;
+}
+
+.status-ok { color: #4CAF50; }
+.status-err { color: #E05252; }
+.status-pending { color: #888888; }
+
+.fix-button {
+    margin-left: 6px;
+}
+
+.pill {
+    border-radius: 8px;
+    padding: 2px 10px;
+    margin-right: 8px;
+    color: white;
+    -unity-font-style: bold;
+}
+
+.pill-running { background-color: #4CAF50; }
+.pill-stopped { background-color: #E05252; }
+
+.mono {
+    font-family: "Consolas", monospace;
+}
+
+.hint {
+    color: #888888;
+    margin: 4px 0;
+}
+
+.log-row {
+    flex-direction: row;
+    padding: 1px 4px;
+}
+
+.log-err {
+    color: #E05252;
+}
+
+.log-ok {
+    color: #4CAF50;
+}
+
+.log-tool {
+    flex-grow: 1;
+}
+
+.divider {
+    height: 1px;
+    background-color: rgba(128, 128, 128, 0.3);
+    margin: 6px 0;
+}
+
+.step-row {
+    flex-direction: row;
+    margin-bottom: 2px;
+}

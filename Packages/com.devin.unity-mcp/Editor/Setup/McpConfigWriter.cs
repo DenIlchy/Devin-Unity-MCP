@@ -33,27 +33,23 @@ namespace Devin.UnityMcp
             config["mcpServers"] = servers;
             File.WriteAllText(path, config.ToString(Newtonsoft.Json.Formatting.Indented));
             Debug.Log($"[DevinMCP] Wrote {path}\n  server: {serverJs}");
-            EditorUtility.RevealInFinder(path);
         }
 
-        [MenuItem("Tools/Devin MCP/Show Status")]
-        public static void ShowStatus()
+        internal static bool TryFindServerEntry(out string serverJs)
         {
-            var info = BridgeInfoFile.InfoPath;
-            var msg = BridgeServer.Running
-                ? $"Bridge: http://127.0.0.1:{BridgeServer.Port} (running)\nInfo: {info}"
-                : $"Bridge not running.\nInfo: {info}";
-            EditorUtility.DisplayDialog("Devin MCP", msg, "OK");
+            serverJs = null;
+            var info = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(McpConfigWriter).Assembly);
+            if (info == null) return false;
+            var candidate = Path.Combine(info.resolvedPath, "Server~", "dist", "index.js");
+            if (!File.Exists(candidate)) return false;
+            serverJs = candidate;
+            return true;
         }
 
         static string FindServerEntry()
         {
-            var info = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(McpConfigWriter).Assembly);
-            if (info == null)
-                throw new McpException("internal", "could not resolve package info for DevinMcp.Editor");
-            var serverJs = Path.Combine(info.resolvedPath, "Server~", "dist", "index.js");
-            if (!File.Exists(serverJs))
-                throw new McpException("not_found", $"MCP server bundle missing at {serverJs} — run `npm ci && npm run build` in Server~");
+            if (!TryFindServerEntry(out var serverJs))
+                throw new McpException("not_found", "MCP server bundle missing — run `npm ci && npm run build` in Server~");
             return serverJs;
         }
     }

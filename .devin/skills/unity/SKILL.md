@@ -9,7 +9,7 @@ The `unity_*` tools talk to a localhost bridge inside the running Unity Editor f
 
 Workflow:
 
-1. `unity_state` — get the lay of the land (scene, selection, compiling, errors).
+1. `unity_state` — get the lay of the land (scene, selection, compiling, errors, connected clients).
 2. Act — prefer `unity_execute` for anything multi-step or not covered by a dedicated tool
    (menu items, prefabs, materials, asset ops). Use `unity_hierarchy` / `unity_inspect` /
    `unity_set` for targeted scene reads and edits.

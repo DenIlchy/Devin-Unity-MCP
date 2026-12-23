@@ -11,6 +11,8 @@ namespace Devin.UnityMcp
     [InitializeOnLoad]
     public static class BridgeServer
     {
+        const string EnabledPrefKey = "DevinMcp.BridgeEnabled";
+
         static HttpListener _listener;
         static string _token;
         static int _port;
@@ -18,6 +20,20 @@ namespace Devin.UnityMcp
         public static int Port => _port;
         public static string Token => _token;
         public static bool Running => _listener != null && _listener.IsListening;
+        public static DateTime StartedAtUtc { get; private set; }
+
+        public static bool Enabled
+        {
+            get => EditorPrefs.GetBool(EnabledPrefKey, true);
+            set => EditorPrefs.SetBool(EnabledPrefKey, value);
+        }
+
+        public static void SetEnabled(bool enabled)
+        {
+            Enabled = enabled;
+            if (enabled) Start();
+            else Stop();
+        }
 
         static BridgeServer()
         {
@@ -25,6 +41,7 @@ namespace Devin.UnityMcp
             LogBuffer.EnsureInitialized();
             CompileMessageStore.EnsureInitialized();
             TestRunStore.EnsureInitialized();
+            RequestLog.EnsureInitialized();
             RoslynRunner.CleanupExecDir();
 
             AssemblyReloadEvents.beforeAssemblyReload += Stop;
@@ -36,7 +53,7 @@ namespace Devin.UnityMcp
         static double _lastCheck;
         static void EnsureRunning()
         {
-            if (Running) return;
+            if (!Enabled || Running) return;
             if (EditorApplication.timeSinceStartup - _lastCheck < 2) return;
             _lastCheck = EditorApplication.timeSinceStartup;
             Debug.LogWarning("[DevinMCP] Listener not running — restarting bridge");
@@ -52,7 +69,7 @@ namespace Devin.UnityMcp
 
         public static void Start()
         {
-            if (Running) return;
+            if (!Enabled || Running) return;
             _token = Guid.NewGuid().ToString("N");
             var projectPath = Directory.GetParent(Application.dataPath).FullName;
             var preferred = BridgeInfoFile.PreferredPort(projectPath);
@@ -78,6 +95,7 @@ namespace Devin.UnityMcp
             }
 
             BridgeInfoFile.Write(_port, _token);
+            StartedAtUtc = DateTime.UtcNow;
             BeginAccept();
             Debug.Log($"[DevinMCP] Bridge listening on http://127.0.0.1:{_port} (gen {BridgeInfoFile.DomainGeneration})");
         }
@@ -116,6 +134,17 @@ namespace Devin.UnityMcp
                     return;
                 }
 
+                if (ctx.Request.HttpMethod == "POST" && ctx.Request.Url.AbsolutePath == "/heartbeat")
+                {
+                    string hb;
+                    using (var sr = new StreamReader(ctx.Request.InputStream, Encoding.UTF8))
+                        hb = sr.ReadToEnd();
+                    ClientRegistry.Heartbeat(JObject.Parse(hb));
+                    var hbResp = new JObject { ["ok"] = true, ["gen"] = BridgeInfoFile.DomainGeneration };
+                    Respond(ctx, 200, hbResp);
+                    return;
+                }
+
                 if (ctx.Request.HttpMethod != "POST" || ctx.Request.Url.AbsolutePath != "/command")
                 {
                     Respond(ctx, 404, Protocol.Err("not_found", "expected POST /command"));
@@ -138,7 +167,9 @@ namespace Devin.UnityMcp
 
                 MainThreadQueue.Enqueue(() =>
                 {
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
                     JObject resp;
+                    string errCode = null;
                     try
                     {
                         var result = Handlers.Dispatch(tool, prm);
@@ -146,12 +177,16 @@ namespace Devin.UnityMcp
                     }
                     catch (McpException me)
                     {
+                        errCode = me.Code;
                         resp = Protocol.Err(me.Code, me.Message);
                     }
                     catch (Exception e)
                     {
+                        errCode = "internal";
                         resp = Protocol.Err("internal", e.ToString());
                     }
+                    sw.Stop();
+                    RequestLog.Record(tool, sw.ElapsedMilliseconds, errCode == null, errCode);
                     resp["gen"] = BridgeInfoFile.DomainGeneration;
                     Respond(ctx, 200, resp);
                 });
