@@ -16,7 +16,7 @@ function makeProject(): string {
 function writeBridge(root: string, port: number, token = "tok") {
   fs.writeFileSync(
     path.join(root, "Library", "DevinMCP", "bridge.json"),
-    JSON.stringify({ port, token, pid: 1, domainGeneration: 1 })
+    JSON.stringify({ port, token, pid: process.pid, domainGeneration: 1 })
   );
 }
 

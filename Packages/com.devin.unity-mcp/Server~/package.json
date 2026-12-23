@@ -7,7 +7,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --outfile=dist/index.js \"--banner:js=#!/usr/bin/env node\" --legal-comments=none"
+    "build": "node scripts/build.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

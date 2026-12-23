@@ -44,6 +44,18 @@ export function findProjectRoot(cwd = process.cwd()): string {
   }
 }
 
+// process.kill(pid, 0) probing: ESRCH = dead, EPERM = alive but not ours.
+// Unknown pid shapes are assumed alive rather than failing closed.
+export function isPidAlive(pid: number): boolean {
+  if (!pid || typeof pid !== "number") return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 export function readBridgeInfo(projectRoot: string): BridgeInfo {
   const p = path.join(projectRoot, "Library", "DevinMCP", "bridge.json");
   let raw: string;
@@ -52,7 +64,10 @@ export function readBridgeInfo(projectRoot: string): BridgeInfo {
   } catch {
     throw new BridgeError("no_bridge", `no bridge.json at ${p} — is the Unity Editor open with this project?`);
   }
-  return JSON.parse(raw) as BridgeInfo;
+  const info = JSON.parse(raw) as BridgeInfo;
+  if (!isPidAlive(info.pid))
+    throw new BridgeError("editor_not_running", `Unity Editor (pid ${info.pid}) is not running — open the project in Unity`);
+  return info;
 }
 
 function post(info: BridgeInfo, tool: string, params: unknown, timeoutMs: number): Promise<CommandResult> {
@@ -83,15 +98,22 @@ function post(info: BridgeInfo, tool: string, params: unknown, timeoutMs: number
         });
       }
     );
-    req.on("timeout", () => { req.destroy(new BridgeError("timeout", "bridge request timed out")); });
+    req.on("timeout", () => { req.destroy(new BridgeError("request_timeout", "bridge request timed out")); });
     req.on("error", reject);
     req.end(body);
   });
 }
 
 function isConnError(e: unknown): boolean {
-  if (e instanceof BridgeError && e.code === "bad_response") return true; // reload cut the body
-  return e instanceof Error && /ECONNREFUSED|ECONNRESET|EPIPE|socket hang up|ETIMEDOUT|timeout/i.test(e.message);
+  if (e instanceof BridgeError && (e.code === "bad_response" || e.code === "request_timeout")) return true;
+  return e instanceof Error && /ECONNREFUSED|ECONNRESET|EPIPE|socket hang up|ETIMEDOUT/i.test(e.message);
+}
+
+// Errors worth retrying through (connection drops, domain reloads). Anything
+// else is a real failure and must propagate.
+export function isTransient(e: unknown): boolean {
+  if (isConnError(e)) return true;
+  return e instanceof BridgeError && ["conn_dropped", "domain_reloaded", "unreachable"].includes(e.code);
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -115,6 +137,13 @@ export async function call(tool: string, params: unknown, opts: CallOptions = {}
       const res = await post(info, tool, params, Math.min(timeoutMs, Math.max(5000, deadline - Date.now())));
       if (!res.ok) {
         const e = res.error ?? { code: "unknown", message: "unknown error" };
+        // A domain reload regenerates the token; if we read bridge.json before
+        // the new domain rewrote it, our token is briefly stale — retry.
+        if (e.code === "unauthorized" && Date.now() < deadline) {
+          lastErr = new BridgeError(e.code, e.message);
+          await sleep(250);
+          continue;
+        }
         throw new BridgeError(e.code, e.message);
       }
       return res.result;
@@ -156,12 +185,18 @@ export interface UnityState {
   isCompiling: boolean;
   isUpdating: boolean;
   isPlaying: boolean;
+  isPaused: boolean;
+  isPlayOrWillChange: boolean;
   domainGeneration: number;
   [k: string]: unknown;
 }
 
-// Polls state until the editor is idle and domainGeneration has been stable ~500ms.
-export async function waitForIdle(timeoutMs = 120000): Promise<UnityState> {
+// Polls state until the editor is idle, domainGeneration has been stable
+// ~500ms, and the optional predicate accepts the state.
+export async function waitForIdle(
+  timeoutMs = 120000,
+  until?: (s: UnityState) => boolean
+): Promise<UnityState> {
   const deadline = Date.now() + timeoutMs;
   let lastGen = -1;
   let stableSince = 0;
@@ -171,7 +206,7 @@ export async function waitForIdle(timeoutMs = 120000): Promise<UnityState> {
     try {
       st = (await call("state", {}, { idempotent: true, timeoutMs: Math.min(10000, timeoutMs) })) as UnityState;
     } catch (e) {
-      if (isConnError(e) || (e as BridgeError).code === "unreachable" || (e as BridgeError).code === "no_bridge") {
+      if (isConnError(e) || (e as BridgeError).code === "unreachable") {
         await sleep(300);
         continue;
       }
@@ -182,7 +217,7 @@ export async function waitForIdle(timeoutMs = 120000): Promise<UnityState> {
       lastGen = st.domainGeneration;
       stableSince = now;
     }
-    if (!st.isCompiling && !st.isUpdating && now - stableSince >= 500) return st;
+    if (!st.isCompiling && !st.isUpdating && now - stableSince >= 500 && (until?.(st) ?? true)) return st;
     await sleep(300);
   }
 }

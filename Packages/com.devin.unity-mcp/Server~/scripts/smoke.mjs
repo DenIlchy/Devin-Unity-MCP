@@ -65,6 +65,14 @@ try {
   const ex = jsonOf(await tool("unity_execute", { code: "return 1+1;" }));
   check("execute 1+1", ex.result === 2, JSON.stringify(ex.result));
 
+  // 2b. concurrency: state answers while execute compiles off the main thread
+  const order = [];
+  const exP = tool("unity_execute", { code: "return 42;" }).then(() => order.push("execute"));
+  await new Promise((r) => setTimeout(r, 200));
+  const stP = tool("unity_state").then(() => order.push("state"));
+  await Promise.all([exP, stP]);
+  check("state answered while execute compiling", order[0] === "state", order.join(","));
+
   // 3. create + find GameObject (destroy leftovers from prior runs first)
   await tool("unity_execute", { code: 'foreach (var go in UnityEngine.Object.FindObjectsByType<GameObject>(FindObjectsInactive.Include, FindObjectsSortMode.None)) if (go.name == "McpSmokeObj") UnityEngine.Object.DestroyImmediate(go); return "ok";' });
   await tool("unity_execute", { code: 'new GameObject("McpSmokeObj"); return 1;' });
@@ -77,11 +85,21 @@ try {
   const pos = jsonOf(await tool("unity_execute", { code: 'return GameObject.Find("McpSmokeObj").transform.position.y;' }));
   check("position applied", Math.abs(pos.result - 3) < 0.001, JSON.stringify(pos.result));
 
+  // 4b. set vector as object form
+  const setV = jsonOf(await tool("unity_set", { target: "McpSmokeObj", component: "Transform", values: { m_LocalPosition: { x: 1, y: 2, z: 3 } } }));
+  check("set vector object", (setV.applied ?? []).includes("m_LocalPosition"), JSON.stringify(setV));
+  const posV = jsonOf(await tool("unity_execute", { code: 'var p = GameObject.Find("McpSmokeObj").transform.position; return $"{p.x},{p.y},{p.z}";' }));
+  check("vector object applied", posV.result === "1,2,3", JSON.stringify(posV.result));
+
   // 5. screenshot
   const shot = await tool("unity_screenshot", { source: "game", max_res: 256 });
   const img = shot.content.find((c) => c.type === "image");
   const png = img ? Buffer.from(img.data, "base64") : Buffer.alloc(0);
   check("screenshot png", png.length > 100 && png[0] === 0x89 && png[1] === 0x50, `${png.length} bytes`);
+
+  // 5b. log cursor captured before a compile/domain-reload cycle
+  const cursor = (jsonOf(await tool("unity_state"))).logCursor ?? 0;
+  await tool("unity_execute", { code: 'UnityEngine.Debug.Log("SMOKE_BEFORE"); return 1;' });
 
   // 6. bad script -> refresh reports error
   fs.mkdirSync(smokeDir, { recursive: true });
@@ -94,9 +112,20 @@ try {
   const ref2 = jsonOf(await tool("unity_refresh", { timeout: 120000 }));
   check("refresh clean after fix", ref2.errors === 0, JSON.stringify(ref2).slice(0, 200));
 
-  // 8. play enter/exit
+  // 7b. console cursor survives the domain reload: both markers readable
+  await tool("unity_execute", { code: 'UnityEngine.Debug.Log("SMOKE_AFTER"); return 1;' });
+  const logs = jsonOf(await tool("unity_console", { since_cursor: cursor, types: ["log"], max: 500 }));
+  const msgs = (logs.entries ?? []).map((e) => e.message ?? "");
+  check("console cursor across compile", msgs.some((m) => m.includes("SMOKE_BEFORE")) && msgs.some((m) => m.includes("SMOKE_AFTER")),
+    `${msgs.length} entries since ${cursor}`);
+
+  // 8. play enter/exit + gameview screenshot
   const pe = jsonOf(await tool("unity_play", { action: "enter", timeout: 120000 }));
   check("play enter", pe.state.isPlaying === true);
+  const gshot = await tool("unity_screenshot", { source: "gameview", max_res: 256 });
+  const gimg = gshot.content.find((c) => c.type === "image");
+  const gpng = gimg ? Buffer.from(gimg.data, "base64") : Buffer.alloc(0);
+  check("gameview screenshot png", gpng.length > 100 && gpng[0] === 0x89 && gpng[1] === 0x50, `${gpng.length} bytes`);
   const px = jsonOf(await tool("unity_play", { action: "exit", timeout: 120000 }));
   check("play exit", px.state.isPlaying === false);
 } catch (e) {

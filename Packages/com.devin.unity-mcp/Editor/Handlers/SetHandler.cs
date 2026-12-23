@@ -6,7 +6,7 @@ using UnityEngine;
 
 namespace Devin.UnityMcp
 {
-    // Sets serialized properties via SerializedObject + Undo; can add/remove components.
+    // Sets serialized properties via SerializedObject; can add/remove components.
     // params: {target, component, values:{propertyPath: value}, add_component, remove_component}
     public static class SetHandler
     {
@@ -17,57 +17,57 @@ namespace Devin.UnityMcp
 
             var addType = p["add_component"]?.Value<string>();
             var removeType = p["remove_component"]?.Value<string>();
-            if (addType != null || removeType != null)
+            var componentOp = addType != null || removeType != null;
+            if (componentOp)
             {
-                var go = obj as GameObject ?? (obj as Component)?.gameObject;
-                if (go == null) throw new McpException("bad_params", "component ops need a GameObject/Component target");
+                var g = obj as GameObject ?? (obj as Component)?.gameObject;
+                if (g == null) throw new McpException("bad_params", "component ops need a GameObject/Component target");
                 if (addType != null)
                 {
-                    var t = FindType(addType);
-                    Undo.AddComponent(go, t);
+                    var t = TargetResolver.FindType(addType);
+                    Undo.AddComponent(g, t);
                     result["added"] = t.Name;
                 }
                 if (removeType != null)
                 {
-                    var t = FindType(removeType);
-                    var c = go.GetComponent(t);
+                    var t = TargetResolver.FindType(removeType);
+                    var c = g.GetComponent(t);
                     if (c == null) throw new McpException("not_found", $"no component {removeType}");
                     Undo.DestroyObjectImmediate(c);
                     result["removed"] = t.Name;
                 }
-                MarkDirty(obj);
-                return result;
+            }
+
+            var values = p["values"] as JObject;
+            if (values == null)
+            {
+                if (componentOp) { MarkDirty(obj); return result; }
+                throw new McpException("bad_params", "values is required");
             }
 
             var componentName = p["component"]?.Value<string>();
             UnityEngine.Object target = obj;
-            if (obj is GameObject g && !string.IsNullOrEmpty(componentName))
-            {
-                target = null;
-                foreach (var c in g.GetComponents<Component>())
-                {
-                    if (c != null && c.GetType().Name.ToLowerInvariant().Contains(componentName.ToLowerInvariant()))
-                    { target = c; break; }
-                }
-                if (target == null) throw new McpException("not_found", $"no component matching '{componentName}'");
-            }
+            if (obj is GameObject go && !string.IsNullOrEmpty(componentName))
+                target = TargetResolver.FindComponent(go, componentName);
 
-            var values = p["values"] as JObject;
-            if (values == null) throw new McpException("bad_params", "values is required");
-
-            var so = new SerializedObject(target);
             var applied = new JArray();
             var failed = new JArray();
-            so.Update();
-            foreach (var kv in values)
+            using (var so = new SerializedObject(target))
             {
-                var prop = so.FindProperty(kv.Key);
-                if (prop == null) { failed.Add(kv.Key); continue; }
-                try { ApplyValue(prop, kv.Value); applied.Add(kv.Key); }
-                catch (Exception) { failed.Add(kv.Key); }
+                so.Update();
+                foreach (var kv in values)
+                {
+                    var prop = so.FindProperty(kv.Key);
+                    if (prop == null)
+                    {
+                        failed.Add(new JObject { ["path"] = kv.Key, ["error"] = "property not found" });
+                        continue;
+                    }
+                    try { ApplyValue(prop, kv.Value); applied.Add(kv.Key); }
+                    catch (Exception e) { failed.Add(new JObject { ["path"] = kv.Key, ["error"] = e.Message }); }
+                }
+                so.ApplyModifiedProperties();
             }
-            Undo.RecordObject(target, "Devin MCP set");
-            so.ApplyModifiedProperties();
             EditorUtility.SetDirty(target);
             MarkDirty(obj);
 
@@ -78,25 +78,9 @@ namespace Devin.UnityMcp
 
         static void MarkDirty(UnityEngine.Object obj)
         {
+            if (EditorApplication.isPlaying) return;
             var go = obj as GameObject ?? (obj as Component)?.gameObject;
             if (go != null) EditorSceneManager.MarkSceneDirty(go.scene);
-        }
-
-        public static Type FindType(string name)
-        {
-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                var t = asm.GetType(name) ?? asm.GetType("UnityEngine." + name) ?? asm.GetType("UnityEditor." + name);
-                if (t == null)
-                {
-                    foreach (var cand in asm.GetTypes())
-                    {
-                        if (cand.Name == name) { t = cand; break; }
-                    }
-                }
-                if (t != null && typeof(Component).IsAssignableFrom(t)) return t;
-            }
-            throw new McpException("not_found", $"component type '{name}' not found");
         }
 
         static void ApplyValue(SerializedProperty sp, JToken v)
@@ -107,14 +91,14 @@ namespace Devin.UnityMcp
                 case SerializedPropertyType.Boolean: sp.boolValue = v.Value<bool>(); break;
                 case SerializedPropertyType.Float: sp.doubleValue = v.Value<double>(); break;
                 case SerializedPropertyType.String: sp.stringValue = v.Value<string>(); break;
-                case SerializedPropertyType.Enum: sp.enumValueIndex = v.Type == JTokenType.String ? Array.IndexOf(sp.enumDisplayNames, v.Value<string>()) : v.Value<int>(); break;
-                case SerializedPropertyType.Vector2: sp.vector2Value = ParseVec(v, 2).ToV2(); break;
-                case SerializedPropertyType.Vector3: sp.vector3Value = ParseVec(v, 3).ToV3(); break;
-                case SerializedPropertyType.Vector4: sp.vector4Value = ParseVec(v, 4).ToV4(); break;
+                case SerializedPropertyType.Enum: sp.enumValueIndex = ParseEnumIndex(sp, v); break;
+                case SerializedPropertyType.Vector2: sp.vector2Value = ParseVec(v, 2, false).ToV2(); break;
+                case SerializedPropertyType.Vector3: sp.vector3Value = ParseVec(v, 3, false).ToV3(); break;
+                case SerializedPropertyType.Vector4: sp.vector4Value = ParseVec(v, 4, false).ToV4(); break;
                 case SerializedPropertyType.Quaternion:
-                    var q = ParseVec(v, 4); sp.quaternionValue = new Quaternion(q[0], q[1], q[2], q[3]); break;
+                    var q = ParseVec(v, 4, false); sp.quaternionValue = new Quaternion(q[0], q[1], q[2], q[3]); break;
                 case SerializedPropertyType.Color:
-                    var c = ParseVec(v, 4); sp.colorValue = new Color(c[0], c[1], c[2], c[3]); break;
+                    var c = ParseVec(v, 4, true); sp.colorValue = new Color(c[0], c[1], c[2], c[3]); break;
                 case SerializedPropertyType.ObjectReference:
                     if (v.Type == JTokenType.Null) sp.objectReferenceValue = null;
                     else sp.objectReferenceValue = TargetResolver.Resolve(v.Value<string>());
@@ -131,11 +115,52 @@ namespace Devin.UnityMcp
             }
         }
 
-        static float[] ParseVec(JToken v, int n)
+        static int ParseEnumIndex(SerializedProperty sp, JToken v)
         {
-            var arr = v is JArray ja ? ja.ToObject<float[]>() : new float[n];
+            if (v.Type != JTokenType.String) return v.Value<int>();
+            var s = v.Value<string>();
+            var names = sp.enumNames;
+            for (var i = 0; i < names.Length; i++)
+                if (string.Equals(names[i], s, StringComparison.OrdinalIgnoreCase)) return i;
+            var display = sp.enumDisplayNames;
+            for (var i = 0; i < display.Length; i++)
+                if (string.Equals(display[i], s, StringComparison.OrdinalIgnoreCase)) return i;
+            throw new McpException("bad_params",
+                $"invalid enum value '{s}'; valid: {string.Join(", ", display)}");
+        }
+
+        static readonly string[] VecKeys = { "x", "y", "z", "w" };
+        static readonly string[] ColorKeys = { "r", "g", "b", "a" };
+
+        // Accepts a JArray or a JObject with x,y,z,w keys (r,g,b,a also for
+        // colours). A 3-component colour gets alpha 1; fewer components throws.
+        static float[] ParseVec(JToken v, int n, bool isColor)
+        {
             var f = new float[n];
-            for (var i = 0; i < n && i < arr.Length; i++) f[i] = arr[i];
+            int count;
+            if (v is JArray arr)
+            {
+                count = arr.Count;
+                for (var i = 0; i < n && i < count; i++) f[i] = arr[i].Value<float>();
+            }
+            else if (v is JObject o)
+            {
+                var keys = isColor ? ColorKeys : VecKeys;
+                count = 0;
+                for (var i = 0; i < keys.Length && count < n; i++)
+                {
+                    var tok = o[keys[i]] ?? (isColor ? o[VecKeys[i]] : null);
+                    if (tok == null) break;
+                    f[count++] = tok.Value<float>();
+                }
+            }
+            else throw new McpException("bad_params", $"expected array or object, got {v.Type}");
+
+            if (count < n)
+            {
+                if (isColor && count == 3) f[3] = 1f;
+                else throw new McpException("bad_params", $"expected {n} components, got {count}");
+            }
             return f;
         }
     }

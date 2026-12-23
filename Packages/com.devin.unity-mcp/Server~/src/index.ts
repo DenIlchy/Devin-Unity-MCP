@@ -2,9 +2,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { registerAll } from "./tools/index.js";
 import { startHeartbeat } from "./heartbeat.js";
+import { SERVER_VERSION } from "./version.js";
 
 // stdout is the MCP channel — logs go to stderr only.
-const server = new McpServer({ name: "devin-unity", version: "0.1.0" });
+const server = new McpServer({ name: "devin-unity", version: SERVER_VERSION });
 registerAll(server);
 
 let hb: ReturnType<typeof startHeartbeat> | null = null;

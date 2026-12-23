@@ -15,13 +15,7 @@ namespace Devin.UnityMcp
             foreach (var o in Selection.objects)
                 sel.Add(new JObject { ["name"] = o.name, ["instanceId"] = o.GetInstanceID(), ["type"] = o.GetType().Name });
 
-            var counts = LogBuffer.Read(0, new System.Collections.Generic.HashSet<string> { "error", "warning", "exception" }, 2000, false)["entries"];
-            var errors = 0; var warnings = 0;
-            foreach (var e in counts)
-            {
-                var t = e["type"].Value<string>();
-                if (t == "warning") warnings++; else errors++;
-            }
+            var compile = CompileMessageStore.Summary();
 
             var clients = new JArray();
             var now = System.DateTime.UtcNow;
@@ -53,11 +47,17 @@ namespace Devin.UnityMcp
                     ["dirty"] = scene.isDirty
                 },
                 ["selection"] = sel,
-                ["console"] = new JObject { ["errors"] = errors, ["warnings"] = warnings },
+                ["console"] = new JObject { ["errors"] = LogBuffer.ErrorCount, ["warnings"] = LogBuffer.WarningCount },
                 ["lastCompile"] = new JObject
                 {
-                    ["errors"] = CompileMessageStore.Summary()["errors"],
-                    ["warnings"] = CompileMessageStore.Summary()["warnings"]
+                    ["errors"] = compile["errors"],
+                    ["warnings"] = compile["warnings"],
+                    ["startedSeq"] = CompileMessageStore.StartedSeq,
+                    ["finishedSeq"] = CompileMessageStore.FinishedSeq
+                },
+                ["editor"] = new JObject
+                {
+                    ["throttled"] = EditorThrottle.IsThrottled
                 },
                 ["logCursor"] = LogBuffer.LastId,
                 ["clients"] = clients,

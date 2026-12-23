@@ -21588,6 +21588,15 @@ function findProjectRoot(cwd = process.cwd()) {
     dir = parent;
   }
 }
+function isPidAlive(pid) {
+  if (!pid || typeof pid !== "number") return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+}
 function readBridgeInfo(projectRoot) {
   const p = path.join(projectRoot, "Library", "DevinMCP", "bridge.json");
   let raw;
@@ -21596,7 +21605,10 @@ function readBridgeInfo(projectRoot) {
   } catch {
     throw new BridgeError("no_bridge", `no bridge.json at ${p} \u2014 is the Unity Editor open with this project?`);
   }
-  return JSON.parse(raw);
+  const info = JSON.parse(raw);
+  if (!isPidAlive(info.pid))
+    throw new BridgeError("editor_not_running", `Unity Editor (pid ${info.pid}) is not running \u2014 open the project in Unity`);
+  return info;
 }
 function post(info, tool, params, timeoutMs) {
   return new Promise((resolve, reject) => {
@@ -21627,15 +21639,19 @@ function post(info, tool, params, timeoutMs) {
       }
     );
     req.on("timeout", () => {
-      req.destroy(new BridgeError("timeout", "bridge request timed out"));
+      req.destroy(new BridgeError("request_timeout", "bridge request timed out"));
     });
     req.on("error", reject);
     req.end(body);
   });
 }
 function isConnError(e) {
-  if (e instanceof BridgeError && e.code === "bad_response") return true;
-  return e instanceof Error && /ECONNREFUSED|ECONNRESET|EPIPE|socket hang up|ETIMEDOUT|timeout/i.test(e.message);
+  if (e instanceof BridgeError && (e.code === "bad_response" || e.code === "request_timeout")) return true;
+  return e instanceof Error && /ECONNREFUSED|ECONNRESET|EPIPE|socket hang up|ETIMEDOUT/i.test(e.message);
+}
+function isTransient(e) {
+  if (isConnError(e)) return true;
+  return e instanceof BridgeError && ["conn_dropped", "domain_reloaded", "unreachable"].includes(e.code);
 }
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function call(tool, params, opts = {}) {
@@ -21649,6 +21665,11 @@ async function call(tool, params, opts = {}) {
       const res = await post(info, tool, params, Math.min(timeoutMs, Math.max(5e3, deadline - Date.now())));
       if (!res.ok) {
         const e = res.error ?? { code: "unknown", message: "unknown error" };
+        if (e.code === "unauthorized" && Date.now() < deadline) {
+          lastErr = new BridgeError(e.code, e.message);
+          await sleep(250);
+          continue;
+        }
         throw new BridgeError(e.code, e.message);
       }
       return res.result;
@@ -21683,7 +21704,7 @@ function healthCheck(info, timeoutMs = 3e3) {
     req.on("error", reject);
   });
 }
-async function waitForIdle(timeoutMs = 12e4) {
+async function waitForIdle(timeoutMs = 12e4, until) {
   const deadline = Date.now() + timeoutMs;
   let lastGen = -1;
   let stableSince = 0;
@@ -21693,7 +21714,7 @@ async function waitForIdle(timeoutMs = 12e4) {
     try {
       st = await call("state", {}, { idempotent: true, timeoutMs: Math.min(1e4, timeoutMs) });
     } catch (e) {
-      if (isConnError(e) || e.code === "unreachable" || e.code === "no_bridge") {
+      if (isConnError(e) || e.code === "unreachable") {
         await sleep(300);
         continue;
       }
@@ -21704,7 +21725,7 @@ async function waitForIdle(timeoutMs = 12e4) {
       lastGen = st.domainGeneration;
       stableSince = now;
     }
-    if (!st.isCompiling && !st.isUpdating && now - stableSince >= 500) return st;
+    if (!st.isCompiling && !st.isUpdating && now - stableSince >= 500 && (until?.(st) ?? true)) return st;
     await sleep(300);
   }
 }
@@ -21746,6 +21767,41 @@ function registerState(server2) {
 }
 
 // src/tools/refresh.ts
+var sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+function compileSeqs(st) {
+  const lc = st.lastCompile ?? {};
+  return { startedSeq: lc.startedSeq ?? 0, finishedSeq: lc.finishedSeq ?? 0 };
+}
+async function waitForRefresh(ack, timeoutMs) {
+  if (!ack || ack.seq === void 0) {
+    await waitForIdle(timeoutMs);
+    return;
+  }
+  const seq = ack.seq;
+  if (ack.expectCompile) {
+    await waitForIdle(timeoutMs, (s) => compileSeqs(s).finishedSeq > seq);
+    return;
+  }
+  if (ack.forced) {
+    const deadline = Date.now() + 5e3;
+    let forcedStarted = false;
+    while (Date.now() < deadline) {
+      try {
+        const st = await call("state", {}, { idempotent: true, timeoutMs: 1e4 });
+        if (compileSeqs(st).startedSeq > seq) {
+          forcedStarted = true;
+          break;
+        }
+      } catch (e) {
+        if (!isTransient(e)) throw e;
+      }
+      await sleep2(300);
+    }
+    await waitForIdle(timeoutMs, (s) => !forcedStarted || compileSeqs(s).finishedSeq > seq);
+    return;
+  }
+  await waitForIdle(timeoutMs);
+}
 function registerRefresh(server2) {
   register(
     server2,
@@ -21757,11 +21813,13 @@ function registerRefresh(server2) {
     },
     async (a) => {
       const timeout = a.timeout ?? 12e4;
+      let ack = null;
       try {
-        await call("refresh", { compile: a.compile ?? false }, { timeoutMs: 3e4 });
-      } catch {
+        ack = await call("refresh", { compile: a.compile ?? false }, { timeoutMs: 3e4 });
+      } catch (e) {
+        if (!isTransient(e)) throw e;
       }
-      await waitForIdle(timeout);
+      await waitForRefresh(ack, timeout);
       return json(await call("compile_result", {}, { idempotent: true }));
     }
   );
@@ -21894,7 +21952,7 @@ function registerScreenshot(server2) {
   register(
     server2,
     "unity_screenshot",
-    "Render a camera to a PNG. source: game | scene | camera:<name>. Returns an image.",
+    "Render a camera to a PNG. source: game (main camera render) | scene | camera:<name> | gameview (play mode only; captures the Game view incl. overlay UI). Returns an image.",
     {
       source: external_exports.string().optional(),
       max_res: external_exports.number().optional()
@@ -21903,7 +21961,7 @@ function registerScreenshot(server2) {
       const r = await call(
         "screenshot",
         { source: a.source ?? "game", max_res: a.max_res ?? 512 },
-        { idempotent: true }
+        { idempotent: true, timeoutMs: 15e3 }
       );
       return {
         content: [
@@ -21916,6 +21974,13 @@ function registerScreenshot(server2) {
 }
 
 // src/tools/play.ts
+var predicates = {
+  enter: (s) => s.isPlaying && s.isPlayOrWillChange,
+  exit: (s) => !s.isPlaying && !s.isPlayOrWillChange,
+  pause: (s) => s.isPaused === true,
+  resume: (s) => s.isPaused === false,
+  step: void 0
+};
 function registerPlay(server2) {
   register(
     server2,
@@ -21930,9 +21995,13 @@ function registerPlay(server2) {
       let ack = null;
       try {
         ack = await call("play", { action: a.action }, { timeoutMs: 3e4 });
-      } catch {
+      } catch (e) {
+        if (!isTransient(e)) throw e;
       }
-      if (a.action === "enter" || a.action === "exit") await waitForIdle(timeout);
+      const ackState = ack?.state;
+      const predicate = predicates[a.action];
+      if (predicate && ackState !== "already_playing" && ackState !== "not_playing")
+        await waitForIdle(timeout, predicate);
       const st = await call("state", {}, { idempotent: true });
       return json({ ack, state: { isPlaying: st.isPlaying, isPaused: st.isPaused } });
     }
@@ -21940,7 +22009,21 @@ function registerPlay(server2) {
 }
 
 // src/tools/tests.ts
-var sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+var sleep3 = (ms) => new Promise((r) => setTimeout(r, ms));
+async function pollTestRun(runId, timeoutMs = 18e4, startedTimeoutMs = 3e4) {
+  const deadline = Date.now() + timeoutMs;
+  const startTime = Date.now();
+  for (; ; ) {
+    await sleep3(1e3);
+    const res = await call("test_result", { run_id: runId }, { idempotent: true });
+    if (res.done) return res;
+    if (res.active === false)
+      throw new BridgeError("not_active", `test run ${runId} is no longer active (another run replaced it or it never started)`);
+    if (!res.started && Date.now() - startTime > startedTimeoutMs)
+      throw new BridgeError("not_started", "test run did not start within 30s (compile errors, or the Test Runner is busy)");
+    if (Date.now() > deadline) throw new BridgeError("timeout", `test run ${runId} did not finish in ${timeoutMs}ms`);
+  }
+}
 function registerTests(server2) {
   register(
     server2,
@@ -21948,23 +22031,19 @@ function registerTests(server2) {
     "Run Unity Test Framework tests (EditMode or PlayMode). Blocks until the run finishes; returns pass/fail/skip counts and failure details only.",
     {
       mode: external_exports.enum(["EditMode", "PlayMode"]).optional(),
-      filter: external_exports.string().optional().describe("test name to filter to"),
+      filter: external_exports.string().optional().describe("exact full test name (Namespace.Class.Method)"),
+      group: external_exports.string().optional().describe("regex on test full names/groups (Filter.groupNames)"),
       timeout: external_exports.number().optional().describe("ms (default 180000)")
     },
     async (a) => {
       const timeout = a.timeout ?? 18e4;
       const runId = Math.random().toString(16).slice(2, 10);
       try {
-        await call("run_tests", { mode: a.mode ?? "EditMode", filter: a.filter, run_id: runId }, { timeoutMs: 15e3 });
-      } catch {
+        await call("run_tests", { mode: a.mode ?? "EditMode", filter: a.filter, group: a.group, run_id: runId }, { timeoutMs: 15e3 });
+      } catch (e) {
+        if (!isTransient(e)) throw e;
       }
-      const deadline = Date.now() + timeout;
-      for (; ; ) {
-        await sleep2(1e3);
-        const res = await call("test_result", { run_id: runId }, { idempotent: true });
-        if (res.done) return json(res);
-        if (Date.now() > deadline) throw new BridgeError("timeout", `test run ${runId} did not finish in ${timeout}ms`);
-      }
+      return json(await pollTestRun(runId, timeout));
     }
   );
 }
@@ -21986,7 +22065,11 @@ function registerAll(server2) {
 // src/heartbeat.ts
 import http2 from "node:http";
 import { randomUUID } from "node:crypto";
-var SERVER_VERSION = "0.1.0";
+
+// src/version.ts
+var SERVER_VERSION = true ? "0.1.0" : "dev";
+
+// src/heartbeat.ts
 var INTERVAL_MS = 5e3;
 function postHeartbeat(info, payload, timeoutMs = 2e3) {
   return new Promise((resolve) => {
@@ -22048,7 +22131,7 @@ function startHeartbeat(getClientVersion) {
 }
 
 // src/index.ts
-var server = new McpServer({ name: "devin-unity", version: "0.1.0" });
+var server = new McpServer({ name: "devin-unity", version: SERVER_VERSION });
 registerAll(server);
 var hb = null;
 server.server.oninitialized = () => {

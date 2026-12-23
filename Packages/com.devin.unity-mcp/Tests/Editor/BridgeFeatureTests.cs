@@ -151,4 +151,83 @@ namespace Devin.UnityMcp.Tests
             Assert.IsNotNull(r.Error);
         }
     }
+
+    public class DeferredTests
+    {
+        [Test]
+        public void CompletesFromBackgroundThread_FirstCallWins()
+        {
+            var d = new Deferred(30000);
+            var calls = 0;
+            object got = null;
+            Exception gotErr = null;
+            d.OnDone((r, e) => { calls++; got = r; gotErr = e; });
+
+            var t = new System.Threading.Thread(() =>
+            {
+                d.Complete(42);
+                d.Complete(99); // ignored
+                d.Fail(new Exception("late")); // ignored
+            });
+            t.Start();
+            Assert.IsTrue(t.Join(5000));
+            Assert.AreEqual(1, calls);
+            Assert.AreEqual(42, got);
+            Assert.IsNull(gotErr);
+
+            // OnDone on an already-done Deferred fires immediately.
+            var second = 0;
+            d.OnDone((r, e) => second++);
+            Assert.AreEqual(1, second);
+        }
+
+        [Test]
+        public void ExpiredAndDone()
+        {
+            var d = new Deferred(-1000); // already past deadline
+            Assert.IsTrue(d.Expired(DateTime.UtcNow));
+            Assert.IsFalse(d.Done);
+            d.Complete(null);
+            Assert.IsTrue(d.Done);
+            Assert.IsFalse(d.Expired(DateTime.UtcNow));
+        }
+    }
+
+    public class RequestLogQuietTests
+    {
+        [Test]
+        public void QuietToolsCountButStayOutOfRing()
+        {
+            RequestLog.Clear();
+            var v0 = RequestLog.Version;
+            RequestLog.Record("state", 1, true, null);
+            RequestLog.Record("test_result", 1, true, null);
+            RequestLog.Record("compile_result", 1, false, "x");
+            Assert.AreEqual(3, RequestLog.Total);
+            Assert.AreEqual(1, RequestLog.Errors);
+            Assert.AreEqual(0, RequestLog.Snapshot().Count);
+            Assert.AreEqual(v0 + 3, RequestLog.Version);
+            RequestLog.Record("real_tool", 1, true, null);
+            Assert.AreEqual(1, RequestLog.Snapshot().Count);
+            RequestLog.Clear();
+        }
+    }
+
+    public class TestResultWalkTests
+    {
+        [Test]
+        public void SuiteLeafNotCounted()
+        {
+            var counts = new JObject { ["passed"] = 0, ["failed"] = 0, ["skipped"] = 0 };
+            var failures = new JArray();
+            // Empty filter result: a suite node with no children.
+            TestsHandler.Walk(new JObject { ["name"] = "x", ["status"] = "Passed", ["isSuite"] = true }, counts, failures);
+            Assert.AreEqual(0, counts["passed"].Value<int>());
+            Assert.AreEqual(0, counts["failed"].Value<int>());
+            Assert.AreEqual(0, counts["skipped"].Value<int>());
+            // A real test leaf still counts.
+            TestsHandler.Walk(new JObject { ["name"] = "t", ["status"] = "Passed", ["isSuite"] = false }, counts, failures);
+            Assert.AreEqual(1, counts["passed"].Value<int>());
+        }
+    }
 }

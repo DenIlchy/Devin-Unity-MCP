@@ -17,7 +17,7 @@ cd Packages/com.devin.unity-mcp/Server~
 npm ci            # install
 npm run typecheck # tsc --noEmit
 npm test          # vitest (fake bridge, no Unity needed)
-npm run build     # esbuild -> dist/index.js (COMMITTED — rebuild after every src change)
+npm run build     # scripts/build.mjs -> dist/index.js (COMMITTED — rebuild after every src change; safe from any shell, injects version from package.json)
 node scripts/smoke.mjs   # end-to-end smoke against the open Editor
 ```
 

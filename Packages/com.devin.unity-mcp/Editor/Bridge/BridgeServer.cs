@@ -31,8 +31,8 @@ namespace Devin.UnityMcp
         public static void SetEnabled(bool enabled)
         {
             Enabled = enabled;
-            if (enabled) Start();
-            else Stop();
+            if (enabled) { Start(); }
+            else { Stop(); BridgeInfoFile.Delete(); }
         }
 
         static BridgeServer()
@@ -45,18 +45,45 @@ namespace Devin.UnityMcp
             RoslynRunner.CleanupExecDir();
 
             AssemblyReloadEvents.beforeAssemblyReload += Stop;
-            EditorApplication.quitting += Stop;
+            EditorApplication.quitting += () => { Stop(); BridgeInfoFile.Delete(); };
             EditorApplication.delayCall += Start;
             EditorApplication.update += EnsureRunning;
+            EditorApplication.update += WatchdogDeferreds;
+        }
+
+        static readonly System.Collections.Generic.List<Deferred> _pendingDeferreds = new System.Collections.Generic.List<Deferred>();
+
+        // Fails Deferreds whose deadline passed; prunes finished ones.
+        static void WatchdogDeferreds()
+        {
+            if (_pendingDeferreds.Count == 0) return;
+            var now = DateTime.UtcNow;
+            lock (_pendingDeferreds)
+            {
+                for (var i = _pendingDeferreds.Count - 1; i >= 0; i--)
+                {
+                    var d = _pendingDeferreds[i];
+                    if (d.Done) { _pendingDeferreds.RemoveAt(i); continue; }
+                    if (d.Expired(now))
+                    {
+                        _pendingDeferreds.RemoveAt(i);
+                        d.Fail(new McpException("timeout", "request deadline exceeded"));
+                    }
+                }
+            }
         }
 
         static double _lastCheck;
+        static bool _startAttempted;
+        static bool _bindFailed;
+
+        // Stays quiet until Start has run once; retries a dead listener every
+        // 30s without spamming (Start logs only on failure-state changes).
         static void EnsureRunning()
         {
-            if (!Enabled || Running) return;
-            if (EditorApplication.timeSinceStartup - _lastCheck < 2) return;
+            if (!Enabled || Running || !_startAttempted) return;
+            if (EditorApplication.timeSinceStartup - _lastCheck < 30) return;
             _lastCheck = EditorApplication.timeSinceStartup;
-            Debug.LogWarning("[DevinMCP] Listener not running — restarting bridge");
             Start();
         }
 
@@ -69,6 +96,7 @@ namespace Devin.UnityMcp
 
         public static void Start()
         {
+            _startAttempted = true;
             if (!Enabled || Running) return;
             _token = Guid.NewGuid().ToString("N");
             var projectPath = Directory.GetParent(Application.dataPath).FullName;
@@ -90,9 +118,14 @@ namespace Devin.UnityMcp
 
             if (_listener == null)
             {
-                Debug.LogError("[DevinMCP] Could not bind HttpListener on any port.");
+                if (!_bindFailed)
+                {
+                    _bindFailed = true;
+                    Debug.LogError("[DevinMCP] Could not bind HttpListener on any port.");
+                }
                 return;
             }
+            _bindFailed = false;
 
             BridgeInfoFile.Write(_port, _token);
             StartedAtUtc = DateTime.UtcNow;
@@ -168,33 +201,56 @@ namespace Devin.UnityMcp
                 MainThreadQueue.Enqueue(() =>
                 {
                     var sw = System.Diagnostics.Stopwatch.StartNew();
-                    JObject resp;
-                    string errCode = null;
+                    object result = null;
+                    Exception dispatchError = null;
                     try
                     {
-                        var result = Handlers.Dispatch(tool, prm);
-                        resp = Protocol.Ok(result);
-                    }
-                    catch (McpException me)
-                    {
-                        errCode = me.Code;
-                        resp = Protocol.Err(me.Code, me.Message);
+                        result = Handlers.Dispatch(tool, prm);
                     }
                     catch (Exception e)
                     {
-                        errCode = "internal";
-                        resp = Protocol.Err("internal", e.ToString());
+                        dispatchError = e;
                     }
-                    sw.Stop();
-                    RequestLog.Record(tool, sw.ElapsedMilliseconds, errCode == null, errCode);
-                    resp["gen"] = BridgeInfoFile.DomainGeneration;
-                    Respond(ctx, 200, resp);
+
+                    // Async handlers return a Deferred; the response is sent
+                    // whenever it completes (possibly off the main thread).
+                    if (dispatchError == null && result is Deferred d)
+                    {
+                        lock (_pendingDeferreds) _pendingDeferreds.Add(d);
+                        d.OnDone((r, ex) => MainThreadQueue.Enqueue(() => Finish(ctx, tool, sw, r, ex)));
+                        return;
+                    }
+                    Finish(ctx, tool, sw, result, dispatchError);
                 });
             }
             catch (Exception e)
             {
                 try { Respond(ctx, 500, Protocol.Err("internal", e.ToString())); } catch { }
             }
+        }
+
+        static void Finish(HttpListenerContext ctx, string tool, System.Diagnostics.Stopwatch sw, object result, Exception ex)
+        {
+            JObject resp;
+            string errCode = null;
+            if (ex == null)
+            {
+                resp = Protocol.Ok(result);
+            }
+            else if (ex is McpException me)
+            {
+                errCode = me.Code;
+                resp = Protocol.Err(me.Code, me.Message);
+            }
+            else
+            {
+                errCode = "internal";
+                resp = Protocol.Err("internal", ex.ToString());
+            }
+            sw.Stop();
+            RequestLog.Record(tool, sw.ElapsedMilliseconds, errCode == null, errCode);
+            resp["gen"] = BridgeInfoFile.DomainGeneration;
+            Respond(ctx, 200, resp);
         }
 
         static void Respond(HttpListenerContext ctx, int status, JObject body)

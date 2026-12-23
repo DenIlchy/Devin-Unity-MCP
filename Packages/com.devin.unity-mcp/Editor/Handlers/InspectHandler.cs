@@ -44,22 +44,24 @@ namespace Devin.UnityMcp
         {
             var comp = new JObject { ["type"] = o.GetType().Name, ["instanceId"] = o.GetInstanceID() };
             var props = new JArray();
-            var so = new SerializedObject(o);
-            var it = so.GetIterator();
-            var expanded = true;
             var n = 0;
-            while (it.Next(expanded) && n < maxProps)
+            using (var so = new SerializedObject(o))
             {
-                expanded = it.depth < depth;
-                if (it.depth > depth) continue;
-                n++;
-                var po = new JObject
+                var it = so.GetIterator();
+                var expanded = true;
+                while (it.Next(expanded) && n < maxProps)
                 {
-                    ["path"] = it.propertyPath,
-                    ["type"] = it.propertyType.ToString()
-                };
-                if (!it.hasChildren) po["value"] = PropValue(it);
-                props.Add(po);
+                    expanded = it.depth < depth;
+                    if (it.depth > depth) continue;
+                    n++;
+                    var po = new JObject
+                    {
+                        ["path"] = it.propertyPath,
+                        ["type"] = it.propertyType.ToString()
+                    };
+                    if (!it.hasChildren) po["value"] = PropValue(it);
+                    props.Add(po);
+                }
             }
             comp["properties"] = props;
             comp["truncated"] = n >= maxProps;

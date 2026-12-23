@@ -9,14 +9,33 @@ namespace Devin.UnityMcp
     public static class CompileMessageStore
     {
         const string Key = "DevinMcp.LastCompile";
+        const string StartedSeqKey = "DevinMcp.CompileStartedSeq";
+        const string FinishedSeqKey = "DevinMcp.CompileFinishedSeq";
         static bool _initialized;
+
+        public static int StartedSeq
+        {
+            get => SessionState.GetInt(StartedSeqKey, 0);
+            set => SessionState.SetInt(StartedSeqKey, value);
+        }
+
+        public static int FinishedSeq
+        {
+            get => SessionState.GetInt(FinishedSeqKey, 0);
+            set => SessionState.SetInt(FinishedSeqKey, value);
+        }
 
         public static void EnsureInitialized()
         {
             if (_initialized) return;
             _initialized = true;
-            CompilationPipeline.compilationStarted += _ => Clear();
+            CompilationPipeline.compilationStarted += _ =>
+            {
+                StartedSeq++;
+                Clear();
+            };
             CompilationPipeline.assemblyCompilationFinished += (_, messages) => Append(messages);
+            CompilationPipeline.compilationFinished += _ => FinishedSeq++;
         }
 
         public static void Clear() => SessionState.SetString(Key, "");

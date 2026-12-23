@@ -2,7 +2,7 @@ import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { readBridgeInfo, findProjectRoot, BridgeInfo } from "./bridge.js";
 
-const SERVER_VERSION = "0.1.0";
+import { SERVER_VERSION } from "./version.js";
 const INTERVAL_MS = 5000;
 
 export interface HeartbeatPayload {

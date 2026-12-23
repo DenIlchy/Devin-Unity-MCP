@@ -10,7 +10,9 @@ namespace Devin.UnityMcp
             if (string.IsNullOrEmpty(code)) throw new McpException("bad_params", "code is required");
             var usings = p["usings"] is JArray ua ? ua.ToObject<string[]>() : null;
             var timeout = p["timeout"]?.Value<int>() ?? 30000;
-            return RoslynRunner.Run(code, usings, timeout);
+            var d = new Deferred(timeout + 5000);
+            RoslynRunner.RunAsync(code, usings, timeout, d);
+            return d;
         }
     }
 }

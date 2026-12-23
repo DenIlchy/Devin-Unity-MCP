@@ -32,10 +32,28 @@ connected AI clients (fed by a `POST /heartbeat` endpoint), and a self-test.
 
 ## Tools
 
-`unity_state` (includes connected `clients` and request `total`/`errors`), `unity_refresh`, `unity_console`, `unity_execute`,
+`unity_state` (includes connected `clients`, request `total`/`errors`, and
+`editor.throttled`), `unity_refresh`, `unity_console`, `unity_execute`,
 `unity_hierarchy`, `unity_inspect`, `unity_set`, `unity_screenshot`,
 `unity_play`, `unity_run_tests`. Everything else: `unity_execute` is the escape
-hatch (Roslyn-compiled snippet, main thread, full assembly access).
+hatch (Roslyn-compiled snippet compiled off the main thread, full assembly access).
+
+`unity_set` accepts vector values as arrays or objects (`{"x":1,"y":2,"z":3}`,
+colors `{"r":..,"g":..,"b":..}` with alpha defaulting to 1) and enums by name.
+Failures per path are reported as `failed: [{path, error}]`; ambiguous targets
+(name matching more than one object) fail with a list of `path#instanceId`
+candidates — re-target with `#<instanceId>`.
+
+`unity_screenshot` `source`: `game` (main camera render), `scene`,
+`camera:<name>`, or `gameview` (play mode only; captures the Game view
+including overlay UI).
+
+`unity_run_tests` accepts `mode` (EditMode|PlayMode), `filter` (exact full
+test name `Namespace.Class.Method`) and `group` (regex matched via
+`Filter.groupNames`).
+
+If a stale `bridge.json` points at a dead Editor, calls fail fast with
+`editor_not_running` instead of retrying.
 
 ## Server development
 
@@ -44,13 +62,17 @@ cd Server~
 npm ci && npm run typecheck && npm test && npm run build
 ```
 
-`dist/index.js` is a committed esbuild bundle — rebuild it after every src change.
+`dist/index.js` is a committed bundle — rebuild it after every src change
+(`npm run build` runs `scripts/build.mjs`; the server version is injected from
+`package.json`).
 `node scripts/smoke.mjs` runs the end-to-end smoke against an open Editor.
 
 ## Recommended Editor setting
 
 Preferences > General > **Interaction Mode** = *No Throttling* so requests stay
-fast while the Editor is unfocused.
+fast while the Editor is unfocused. `unity_state` reports `editor.throttled`;
+the Connection Window checklist flags it and offers a **Set No Throttling**
+button.
 
 ## Security note
 

@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Reflection;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 
@@ -76,17 +77,23 @@ namespace Devin.UnityMcp
                 return ja;
             }
 
-            // POCO: public fields + readable properties. No $type for anonymous or
-            // compiler-generated types (their names are mangled like <>f__AnonymousType0`2).
+            // POCO: public instance fields + readable properties. No $type for
+            // anonymous or compiler-generated types (their names are mangled like
+            // <>f__AnonymousType0`2). Value types with public instance fields
+            // (Vector3, Color, Bounds...) emit fields only, skipping the
+            // dozens of helper properties they expose.
+            const BindingFlags Flags = BindingFlags.Public | BindingFlags.Instance;
+            var fields = type.GetFields(Flags);
             var jobj = new JObject();
             if (!IsGeneratedName(type))
                 jobj["$type"] = type.Name;
-            foreach (var f in type.GetFields())
+            foreach (var f in fields)
             {
                 if (_budget <= 0) break;
                 try { jobj[f.Name] = Convert(f.GetValue(o), depth + 1); } catch { }
             }
-            foreach (var p in type.GetProperties())
+            if (type.IsValueType && fields.Length > 0) return jobj;
+            foreach (var p in type.GetProperties(Flags))
             {
                 if (_budget <= 0 || !p.CanRead || p.GetIndexParameters().Length > 0) continue;
                 try { jobj[p.Name] = Convert(p.GetValue(o), depth + 1); } catch { }

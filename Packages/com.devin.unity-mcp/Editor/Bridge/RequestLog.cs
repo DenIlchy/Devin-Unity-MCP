@@ -15,7 +15,7 @@ namespace Devin.UnityMcp
     }
 
     // Ring buffer (last 50) of bridge commands + totals, persisted to SessionState
-    // so entries survive domain reloads.
+    // on domain reload only — never per request.
     public static class RequestLog
     {
         public const int Capacity = 50;
@@ -23,17 +23,28 @@ namespace Devin.UnityMcp
         const string KeyTotal = "DevinMcp.RequestTotal";
         const string KeyErrors = "DevinMcp.RequestErrors";
 
+        // Poll tools count toward totals but stay out of the ring.
+        static readonly HashSet<string> Quiet = new HashSet<string> { "state", "test_result", "compile_result" };
+
         static readonly LinkedList<RequestLogEntry> _entries = new LinkedList<RequestLogEntry>();
         static readonly object _lock = new object();
         static bool _initialized;
+        static long _total;
+        static long _errors;
 
-        public static long Total => SessionState.GetInt(KeyTotal, 0);
-        public static long Errors => SessionState.GetInt(KeyErrors, 0);
+        public static long Total => _total;
+        public static long Errors => _errors;
+
+        // Bumped on every Record/Clear so the UI knows when to rebuild.
+        public static int Version { get; private set; }
 
         public static void EnsureInitialized()
         {
             if (_initialized) return;
             _initialized = true;
+            _total = SessionState.GetInt(KeyTotal, 0);
+            _errors = SessionState.GetInt(KeyErrors, 0);
+            AssemblyReloadEvents.beforeAssemblyReload += Persist;
             var s = SessionState.GetString(KeyEntries, "");
             if (string.IsNullOrEmpty(s)) return;
             try
@@ -57,6 +68,10 @@ namespace Devin.UnityMcp
         public static void Record(string tool, long durationMs, bool ok, string errorCode)
         {
             EnsureInitialized();
+            _total++;
+            if (!ok) _errors++;
+            Version++;
+            if (Quiet.Contains(tool)) return;
             lock (_lock)
             {
                 _entries.AddLast(new RequestLogEntry
@@ -69,9 +84,6 @@ namespace Devin.UnityMcp
                 });
                 while (_entries.Count > Capacity) _entries.RemoveFirst();
             }
-            SessionState.SetInt(KeyTotal, SessionState.GetInt(KeyTotal, 0) + 1);
-            if (!ok) SessionState.SetInt(KeyErrors, SessionState.GetInt(KeyErrors, 0) + 1);
-            Persist();
         }
 
         public static List<RequestLogEntry> Snapshot()
@@ -83,8 +95,9 @@ namespace Devin.UnityMcp
         public static void Clear()
         {
             lock (_lock) _entries.Clear();
-            SessionState.SetInt(KeyTotal, 0);
-            SessionState.SetInt(KeyErrors, 0);
+            _total = 0;
+            _errors = 0;
+            Version++;
             Persist();
         }
 
@@ -99,6 +112,8 @@ namespace Devin.UnityMcp
                         ["ok"] = e.Ok, ["err"] = e.ErrorCode
                     });
             SessionState.SetString(KeyEntries, arr.ToString(Newtonsoft.Json.Formatting.None));
+            SessionState.SetInt(KeyTotal, (int)_total);
+            SessionState.SetInt(KeyErrors, (int)_errors);
         }
     }
 }

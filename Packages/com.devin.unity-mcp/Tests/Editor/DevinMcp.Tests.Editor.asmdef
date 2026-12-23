@@ -2,7 +2,8 @@
     "name": "DevinMcp.Tests.Editor",
     "rootNamespace": "Devin.UnityMcp.Tests",
     "references": [
-        "DevinMcp.Editor"
+        "DevinMcp.Editor",
+        "UnityEngine.TestRunner"
     ],
     "includePlatforms": [
         "Editor"

@@ -10,7 +10,11 @@ namespace Devin.UnityMcp
     // PlayMode domain reloads; writes JSON to Library/DevinMCP/tests/<id>.json.
     public class TestRunCallbacks : ICallbacks
     {
-        public void RunStarted(ITestAdaptor testsToRun) { }
+        public void RunStarted(ITestAdaptor testsToRun)
+        {
+            SessionState.SetBool("DevinMcp.TestRunStarted", true);
+            SessionState.SetString("DevinMcp.TestRunStartedAt", System.DateTime.UtcNow.Ticks.ToString());
+        }
 
         public void RunFinished(ITestResultAdaptor result)
         {
@@ -28,15 +32,49 @@ namespace Devin.UnityMcp
     public static class TestRunStore
     {
         static bool _initialized;
-        
+        static TestRunnerApi _api;
 
         public static string Dir => Path.Combine(BridgeInfoFile.DirectoryPath, "tests");
+
+        // One shared API instance for callbacks and Execute calls.
+        internal static TestRunnerApi Api
+        {
+            get
+            {
+                if (_api == null)
+                {
+                    _api = ScriptableObject.CreateInstance<TestRunnerApi>();
+                    _api.hideFlags = HideFlags.HideAndDontSave;
+                }
+                return _api;
+            }
+        }
 
         public static void EnsureInitialized()
         {
             if (_initialized) return;
             _initialized = true;
-            ScriptableObject.CreateInstance<TestRunnerApi>().RegisterCallbacks(new TestRunCallbacks());
+            Api.RegisterCallbacks(new TestRunCallbacks());
+            PruneOldResults();
+        }
+
+        // Best-effort cleanup of result files older than a day.
+        static void PruneOldResults()
+        {
+            try
+            {
+                if (!Directory.Exists(Dir)) return;
+                foreach (var f in Directory.GetFiles(Dir, "*.json"))
+                {
+                    try
+                    {
+                        if (File.GetLastWriteTimeUtc(f) < System.DateTime.UtcNow.AddHours(-24))
+                            File.Delete(f);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
         }
 
         public static string NewRunId()
@@ -55,7 +93,8 @@ namespace Devin.UnityMcp
             {
                 ["name"] = r.Name,
                 ["status"] = r.TestStatus.ToString(),
-                ["duration"] = r.Duration
+                ["duration"] = r.Duration,
+                ["isSuite"] = r.Test.IsSuite
             };
             if (r.TestStatus == TestStatus.Failed)
             {

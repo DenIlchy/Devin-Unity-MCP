@@ -23,6 +23,7 @@ namespace Devin.UnityMcp
         Label _bundleIcon, _bundleText;
         Label _configIcon, _configText; Button _configFix, _configCopy;
         Label _bridgeIcon, _bridgeText; Button _bridgeFix;
+        Label _throttleIcon, _throttleText; Button _throttleFix;
 
         // Bridge section
         Label _pill, _url, _gen, _uptime, _token;
@@ -41,6 +42,16 @@ namespace Devin.UnityMcp
         volatile bool _nodeChecked;
         volatile string _nodeVersion;
         volatile string _nodeError;
+
+        // Caches: config/bundle inspection (5s or on focus), log and client
+        // list rebuilds keyed on RequestLog.Version / client signature.
+        DevinConfigResult _cfgCache;
+        bool _bundleOkCache;
+        string _bundlePathCache;
+        DateTime _inspectTime = DateTime.MinValue;
+        int _logVersion = -1;
+        string _clientSig;
+        DateTime _clientsRebuilt = DateTime.MinValue;
 
         string ProjectRoot => Directory.GetParent(Application.dataPath).FullName;
 
@@ -96,6 +107,9 @@ namespace Devin.UnityMcp
             _bridgeIcon = Icon(); _bridgeText = Grow();
             _bridgeFix = Btn("Start bridge", () => BridgeServer.SetEnabled(true));
             f.Add(Row(_bridgeIcon, _bridgeText, _bridgeFix));
+            _throttleIcon = Icon(); _throttleText = Grow();
+            _throttleFix = Btn("Set No Throttling", () => EditorThrottle.DisableThrottling());
+            f.Add(Row(_throttleIcon, _throttleText, _throttleFix));
             return f;
         }
 
@@ -174,13 +188,22 @@ namespace Devin.UnityMcp
             else SetStatus(_nodeIcon, _nodeText, false, $"Node.js not found on PATH ({_nodeError})");
             _nodeFix.style.display = _nodeChecked && _nodeVersion == null ? DisplayStyle.Flex : DisplayStyle.None;
 
+            // Config + bundle inspection is filesystem IO — cache for 5s.
+            if ((DateTime.UtcNow - _inspectTime).TotalSeconds > 5)
+            {
+                _inspectTime = DateTime.UtcNow;
+                _bundleOkCache = McpConfigWriter.TryFindServerEntry(out _bundlePathCache);
+                _cfgCache = DevinConfigInspector.Inspect(ProjectRoot);
+            }
+
             // 2. Server bundle
-            var bundleOk = McpConfigWriter.TryFindServerEntry(out var bundlePath);
+            var bundleOk = _bundleOkCache;
+            var bundlePath = _bundlePathCache;
             SetStatus(_bundleIcon, _bundleText, bundleOk,
                 bundleOk ? $"Server bundle: {bundlePath}" : "Server bundle missing — run `npm ci && npm run build` in Server~");
 
             // 3. Devin config
-            var cfg = DevinConfigInspector.Inspect(ProjectRoot);
+            var cfg = _cfgCache;
             SetStatus(_configIcon, _configText, cfg.Found && cfg.ServerPathExists,
                 cfg.Found
                     ? $"Config: {_configTextShort(cfg)}"
@@ -192,6 +215,14 @@ namespace Devin.UnityMcp
             var running = BridgeServer.Running;
             SetStatus(_bridgeIcon, _bridgeText, running, running ? $"Bridge running on port {BridgeServer.Port}" : "Bridge not running");
             _bridgeFix.style.display = running ? DisplayStyle.None : DisplayStyle.Flex;
+
+            // 5. Editor throttling
+            var throttled = EditorThrottle.IsThrottled;
+            SetStatus(_throttleIcon, _throttleText, !throttled,
+                throttled
+                    ? "Interaction Mode is throttled — agent requests are slow while Unity is unfocused"
+                    : "No Throttling — requests stay fast when unfocused");
+            _throttleFix.style.display = throttled ? DisplayStyle.Flex : DisplayStyle.None;
 
             // Bridge section
             _pill.text = running ? "Running" : "Stopped";
@@ -209,29 +240,41 @@ namespace Devin.UnityMcp
             var clients = ClientRegistry.Connected();
             _clientsHeader.text = $"Connected: {clients.Count}";
             _clientsHint.style.display = clients.Count == 0 ? DisplayStyle.Flex : DisplayStyle.None;
-            _clientsList.Clear();
-            foreach (var c in clients)
+            var sig = string.Join("|", clients.Select(c => $"{c.Pid}:{c.ClientName}:{c.ClientVersion}"));
+            if (sig != _clientSig || (DateTime.UtcNow - _clientsRebuilt).TotalSeconds > 5)
             {
-                var ago = (int)(DateTime.UtcNow - c.LastSeenUtc).TotalSeconds;
-                var row = Row(Grow($"{c.ClientName} {c.ClientVersion}"), new Label($"pid {c.Pid}"), new Label($"last seen {ago}s ago"));
-                _clientsList.Add(row);
+                _clientSig = sig;
+                _clientsRebuilt = DateTime.UtcNow;
+                _clientsList.Clear();
+                foreach (var c in clients)
+                {
+                    var ago = (int)(DateTime.UtcNow - c.LastSeenUtc).TotalSeconds;
+                    var row = Row(Grow($"{c.ClientName} {c.ClientVersion}"), new Label($"pid {c.Pid}"), new Label($"last seen {ago}s ago"));
+                    _clientsList.Add(row);
+                }
             }
 
-            // Request log (most recent first, max 20)
-            var entries = RequestLog.Snapshot();
+            // Request log (most recent first, max 20) — rebuilt only when it changed.
             _logTotals.text = $"total {RequestLog.Total}, errors {RequestLog.Errors}";
-            _logList.Clear();
-            for (var i = entries.Count - 1; i >= 0 && entries.Count - i <= 20; i--)
+            if (RequestLog.Version != _logVersion)
             {
-                var e = entries[i];
-                var tool = new Label(e.Tool); tool.AddToClassList("log-tool");
-                var status = new Label(e.Ok ? "ok" : e.ErrorCode ?? "err");
-                status.AddToClassList(e.Ok ? "log-ok" : "log-err");
-                var row = new VisualElement(); row.AddToClassList("log-row");
-                row.Add(new Label(e.TimeUtc)); row.Add(tool); row.Add(new Label($"{e.DurationMs}ms")); row.Add(status);
-                _logList.Add(row);
+                _logVersion = RequestLog.Version;
+                var entries = RequestLog.Snapshot();
+                _logList.Clear();
+                for (var i = entries.Count - 1; i >= 0 && entries.Count - i <= 20; i--)
+                {
+                    var e = entries[i];
+                    var tool = new Label(e.Tool); tool.AddToClassList("log-tool");
+                    var status = new Label(e.Ok ? "ok" : e.ErrorCode ?? "err");
+                    status.AddToClassList(e.Ok ? "log-ok" : "log-err");
+                    var row = new VisualElement(); row.AddToClassList("log-row");
+                    row.Add(new Label(e.TimeUtc)); row.Add(tool); row.Add(new Label($"{e.DurationMs}ms")); row.Add(status);
+                    _logList.Add(row);
+                }
             }
         }
+
+        void OnFocus() => _inspectTime = DateTime.MinValue;
 
         string _configTextShort(DevinConfigResult cfg)
             => $"{cfg.File} → {(cfg.ServerPathExists ? cfg.ServerPath : cfg.Error)}";
@@ -255,11 +298,13 @@ namespace Devin.UnityMcp
                 {
                     var psi = new ProcessStartInfo("node", "--version")
                     { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
-                    var p = Process.Start(psi);
-                    var v = p.StandardOutput.ReadToEnd().Trim();
+                    using var p = Process.Start(psi);
+                    var outTask = p.StandardOutput.ReadToEndAsync();
+                    var errTask = p.StandardError.ReadToEndAsync();
                     p.WaitForExit(5000);
+                    var v = outTask.Result.Trim();
                     _nodeVersion = p.ExitCode == 0 && v.StartsWith("v") ? v : null;
-                    _nodeError = _nodeVersion == null ? $"exit {p.ExitCode}: {v}" : null;
+                    _nodeError = _nodeVersion == null ? $"exit {p.ExitCode}: {v} {errTask.Result.Trim()}" : null;
                 }
                 catch (Exception e) { _nodeError = e.Message; }
                 _nodeChecked = true;
@@ -348,10 +393,10 @@ namespace Devin.UnityMcp
                     sw.Restart();
                     var list = await Send(new JObject { ["method"] = "tools/list" });
                     var tools = list["result"]?["tools"] as JArray;
-                    if (tools == null || tools.Count != 10)
+                    if (tools == null || tools.Count == 0 || !tools.Any(t => t["name"]?.Value<string>() == "unity_state"))
                     {
                         var names2 = tools == null ? "none" : string.Join(", ", tools.Select(t => t["name"].Value<string>()));
-                        throw new Exception($"expected 10 tools, got {tools?.Count ?? 0}: {names2}");
+                        throw new Exception($"tool list missing unity_state (got {tools?.Count ?? 0}): {names2}");
                     }
                     Step(2, "ok", $"{tools.Count} tools", sw.ElapsedMilliseconds);
 

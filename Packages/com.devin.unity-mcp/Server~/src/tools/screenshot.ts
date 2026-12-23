@@ -7,7 +7,7 @@ export function registerScreenshot(server: McpServer) {
   register(
     server,
     "unity_screenshot",
-    "Render a camera to a PNG. source: game | scene | camera:<name>. Returns an image.",
+    "Render a camera to a PNG. source: game (main camera render) | scene | camera:<name> | gameview (play mode only; captures the Game view incl. overlay UI). Returns an image.",
     {
       source: z.string().optional(),
       max_res: z.number().optional(),
@@ -16,7 +16,7 @@ export function registerScreenshot(server: McpServer) {
       const r = (await call(
         "screenshot",
         { source: a.source ?? "game", max_res: a.max_res ?? 512 },
-        { idempotent: true }
+        { idempotent: true, timeoutMs: 15000 }
       )) as { png_base64: string; width: number; height: number; camera: string };
       return {
         content: [
