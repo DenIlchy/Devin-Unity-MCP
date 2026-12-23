@@ -10,7 +10,7 @@ tools.
 Add to `Packages/manifest.json`:
 
 ```json
-"com.devin.unity-mcp": "https://<repo>/Devin-Unity-MCP.git?path=/Packages/com.devin.unity-mcp"
+"com.devin.unity-mcp": "https://github.com/DenIlchy/Devin-Unity-MCP.git?path=/Packages/com.devin.unity-mcp"
 ```
 
 Then in the Editor run **Tools > Devin MCP > Write .devin/mcp_config.local.json**
